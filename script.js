@@ -1,6 +1,6 @@
 /* =============================================================================
  * Millet Laddoo Business Manager — frontend logic (script.js)
- * Version 3.3 (no login, no stock tracking). Plain ES2020, no framework. Sections:
+ * Version 3.4 (no login, no stock tracking; with current orders). Plain ES2020, no framework. Sections:
  *   1. Utilities & formatting       5. Router & app shell
  *   2. Storage                      6. Shared widgets (tables, pager, tabs, CSV)
  *   3. API client                   7. Page controllers
@@ -409,7 +409,7 @@
   function mergeCategories(names) {
     names.forEach((n) => { n = String(n || '').trim(); if (n && !hasName(State.settings.expenseCategories, n)) State.settings.expenseCategories.push(n); });
   }
-  const State = { settings: { ...DEFAULT_SETTINGS, expenseCategories: DEFAULT_SETTINGS.expenseCategories.slice() }, products: CONFIG_PRODUCTS.slice(), customers: [], loaded: false };
+  const State = { settings: { ...DEFAULT_SETTINGS, expenseCategories: DEFAULT_SETTINGS.expenseCategories.slice() }, products: CONFIG_PRODUCTS.slice(), customers: [], orderCustomers: [], phones: {}, boxSize: 8, loaded: false };
   mergeProducts(Extras.get().products); mergeCategories(Extras.get().categories);
   const productById = (id) => State.products.find((p) => p.productId === id);
   const customerById = (id) => State.customers.find((c) => c.customerId === id);
@@ -477,6 +477,7 @@
     mergeCategories(DEFAULT_SETTINGS.expenseCategories.concat(Extras.get().categories));
     mergeProducts((res.data.usedProducts || []).concat(Extras.get().products));
     State.customers = res.data.customers;
+    State.orderCustomers = res.data.orderCustomers || []; State.phones = res.data.phones || {}; State.boxSize = res.data.boxSize || 8;
     State.loaded = true;
     Selects.fillAll();
     $('#sidebar-business').textContent = State.settings.businessName;
@@ -507,7 +508,9 @@
       $$('.sale-line', $('#sale-lines')).forEach((row) => RecordSale.fillProductSelect(row));
     },
     customers() {
-      $('#customer-list').innerHTML = State.customers.map((c) => `<option value="${esc(c.customerName)}"></option>`).join('');
+      const seen = new Set(), names = [];
+      State.customers.map((c) => c.customerName).concat(State.orderCustomers).forEach((n) => { const k = String(n).toLowerCase(); if (n && !seen.has(k)) { seen.add(k); names.push(n); } });
+      $('#customer-list').innerHTML = names.map((n) => `<option value="${esc(n)}"></option>`).join('');
     }
   };
 
@@ -535,7 +538,9 @@
       const page = this.routes[route];
       if (!page.started && page.init) { page.init(); page.started = true; }
       if (page.show) {
+        this.entered = true;
         try { await page.show(); } catch (e) { UI.toast(e.message, 'error'); }
+        this.entered = false;
       }
     }
   };
@@ -780,6 +785,12 @@
       const bp = d.charts.byProduct, tot = bp.reduce((a, x) => a + x.revenue, 0);
       $('#chart-products').innerHTML = Charts.bars(bp.map((x) => ({ label: x.productName, value: x.revenue, note: tot ? Math.round(x.revenue / tot * 100) + '%' : '' })), { color: '--chart-3', empty: 'No sales in this period.' });
 
+      const od = d.orders || { dueSoon: [], openCount: 0 };
+      Orders.badge((od.overdue || 0) + (od.dueToday || 0));
+      $('#dash-orders-link').textContent = od.openCount ? `All ${od.openCount} open` : 'Current Orders';
+      $('#dash-orders').innerHTML = od.dueSoon.length ? od.dueSoon.map((o) => `<div class="alert-row order-row">${dueBadge(o)}<div class="grow"><a href="#" data-view-order="${esc(o.orderId)}"><b>${esc(o.customerName)}</b></a><span class="sub">${esc(o.products)}</span></div><span class="small">${o.balance > 0 ? `${Fmt.inr(o.balance)} due` : 'Paid'}</span>${orderPill(o.status)}</div>`).join('')
+        : UI.empty('No orders due in the next 2 days', od.openCount ? `${od.openCount} open order${od.openCount === 1 ? '' : 's'} later on.` : 'New orders show up here as their delivery day gets close.');
+
       $('#dash-due').innerHTML = d.dueBills.length ? d.dueBills.map((b) => `<div class="alert-row"><svg><use href="#i-alert"/></svg><div class="grow"><a href="#" data-view-sale="${esc(b.saleId)}"><b>${esc(b.customerName)}</b></a><span class="sub">${Fmt.date(b.date)} · ${esc(b.products)}</span></div><span class="pill bad">${Fmt.inr(b.balanceDue)}</span></div>`).join('')
         : UI.empty('Nothing is owed', 'Every bill is fully paid.');
 
@@ -799,9 +810,26 @@
 
   /* ---------- Record Sale (new and edit) ---------- */
   const RecordSale = {
-    editing: null,       // { sale, items, received } when editing
+    editing: null,       // { kind: 'sale'|'order', sale|order, items, received } when editing
+    mode: 'sale',        // 'sale' = sold now · 'order' = deliver later
+    nextMode: null,
     init() {
       const form = $('#form-sale');
+      $('#sale-mode').addEventListener('click', (e) => {
+        const b = e.target.closest('[data-mode]'); if (!b || RecordSale.editing) return;
+        RecordSale.setMode(b.dataset.mode);
+        (b.dataset.mode === 'order' ? $('#sale-customer') : $('.l-product')).focus();
+      });
+      $('#order-delivery-quick').addEventListener('click', (e) => {
+        const b = e.target.closest('[data-days]'); if (!b) return;
+        $('#order-delivery').value = Dates.add(Dates.today(), Number(b.dataset.days)); RecordSale.syncDeliveryChips();
+      });
+      $('#order-delivery').addEventListener('input', RecordSale.syncDeliveryChips);
+      $('#sale-customer').addEventListener('change', () => {   // fill the phone number we saw last time for this customer
+        const ph = State.phones[$('#sale-customer').value.trim().toLowerCase()];
+        if (RecordSale.mode === 'order' && ph && !$('#order-phone').value) $('#order-phone').value = ph;
+      });
+      $('#sale-paid-half').addEventListener('click', () => { $('#sale-received').value = (Math.round(RecordSale.totals().totP / 2) / 100).toFixed(2); RecordSale.recalc(); });
       $('#sale-add-line').addEventListener('click', () => RecordSale.addLine());
       $('#sale-lines').addEventListener('change', RecordSale.onLineChange);
       $('#sale-lines').addEventListener('input', RecordSale.recalc);
@@ -815,13 +843,15 @@
       $('#sale-paid-full').addEventListener('click', () => { $('#sale-received').value = (RecordSale.totals().totP / 100).toFixed(2); RecordSale.recalc(); });
       $('#sale-paid-none').addEventListener('click', () => { $('#sale-received').value = '0'; RecordSale.recalc(); });
       $('#sale-reset').addEventListener('click', async () => {
-        if (RecordSale.editing) { RecordSale.editing = null; RecordSale.reset(); Router.go('sales'); return; }
+        if (RecordSale.editing) { const back = RecordSale.editing.kind === 'order' ? 'orders' : 'sales'; RecordSale.editing = null; RecordSale.mode = 'sale'; RecordSale.reset(); Router.go(back); return; }
         RecordSale.reset();
       });
       form.addEventListener('submit', RecordSale.save);
       RecordSale.reset();
     },
     async show() {
+      if (Router.entered && !RecordSale.editing && RecordSale.nextMode) { RecordSale.setMode(RecordSale.nextMode); RecordSale.nextMode = null; }
+      if (Router.entered) RecordSale.setTitle();
       if (State.loaded) loadCore().catch(() => {});   // list is already here; refresh customers quietly in the background
       else await loadCore();
       $$('.sale-line', $('#sale-lines')).forEach((row) => RecordSale.fillProductSelect(row));
@@ -840,11 +870,46 @@
       RecordSale.addLine();
       $('#sale-edit-banner').hidden = true;
       $('#sale-payment-new').hidden = false; $('#sale-payment-edit').hidden = true;
-      $('#sale-submit').textContent = 'Save sale';
       $('#sale-reset').textContent = 'Clear form';
-      $('#page-record-sale').dataset.title = 'Record Sale';
-      if (Router.current === 'record-sale') $('#page-title').textContent = 'Record Sale';
+      $('#order-phone').value = ''; $('#order-delivery').value = '';
+      RecordSale.setMode(RecordSale.mode);
       RecordSale.recalc();
+    },
+    /** Switch the form between "Sale now" and "Order for later". Typed items are kept. */
+    setMode(mode) {
+      const order = mode === 'order';
+      RecordSale.mode = order ? 'order' : 'sale';
+      $$('#sale-mode [data-mode]').forEach((b) => { b.setAttribute('aria-checked', String(b.dataset.mode === RecordSale.mode)); b.disabled = !!RecordSale.editing; });
+      $$('#page-record-sale .order-only').forEach((el) => { el.hidden = !order; });
+      $('#sale-date-label').textContent = order ? 'Order date' : 'Sale date';
+      $('#sale-customer').placeholder = order ? 'Customer name (needed for an order)' : 'Walk-in (leave empty)';
+      $('#sale-received-label').textContent = order ? 'Advance received now (₹)' : 'Amount received now (₹)';
+      $('#sale-paid-full').textContent = order ? 'Full amount' : 'Paid in full';
+      $('#sale-paid-none').textContent = order ? 'No advance' : 'Not paid yet';
+      $('#sum-title').textContent = order ? 'Order' : 'Bill';
+      $('#sale-submit').textContent = RecordSale.editing ? 'Save changes' : order ? 'Save order' : 'Save sale';
+      if (order) {
+        $('#order-delivery').min = $('#sale-date').value || Dates.today();
+        if (!$('#order-delivery').value) $('#order-delivery').value = Dates.add(Dates.today(), 1);
+        RecordSale.syncDeliveryChips();
+      }
+      RecordSale.setTitle();
+    },
+    setTitle() {
+      const title = RecordSale.editing ? (RecordSale.editing.kind === 'order' ? 'Edit Order' : 'Edit Bill') : RecordSale.mode === 'order' ? 'New Order' : 'Record Sale';
+      $('#page-record-sale').dataset.title = title;
+      if (Router.current === 'record-sale') { $('#page-title').textContent = title; document.title = title + ' · Millet Laddoo Business Manager'; }
+    },
+    syncDeliveryChips() {
+      const v = $('#order-delivery').value, t = Dates.today();
+      $$('#order-delivery-quick [data-days]').forEach((b) => b.setAttribute('aria-pressed', String(Dates.add(t, Number(b.dataset.days)) === v)));
+    },
+    /** From the Current Orders page: open this form ready for a new order. */
+    startOrder() {
+      if (!RecordSale.started) { RecordSale.init(); RecordSale.started = true; }
+      if (RecordSale.editing) { RecordSale.editing = null; RecordSale.reset(); }
+      RecordSale.nextMode = 'order';
+      Router.go('record-sale');
     },
     fillProductSelect(row, keepId) {
       const sel = $('.l-product', row);
@@ -932,7 +997,14 @@
       const t = RecordSale.recalc();
       let ok = true;
       const bad = (el, msg) => { ok = false; UI.invalid(el, msg); };
-      if (!Dates.valid($('#sale-date').value) || $('#sale-date').value > Dates.today()) bad($('#sale-date'), 'Enter a valid sale date that is not in the future.');
+      const order = RecordSale.mode === 'order';
+      if (!Dates.valid($('#sale-date').value) || $('#sale-date').value > Dates.today()) bad($('#sale-date'), `Enter a valid ${order ? 'order' : 'sale'} date that is not in the future.`);
+      if (order) {
+        if (!$('#sale-customer').value.trim()) bad($('#sale-customer'), 'Type the customer\'s name so you know whose order it is.');
+        const dd = $('#order-delivery').value;
+        if (!Dates.valid(dd)) bad($('#order-delivery'), 'Choose the delivery date.');
+        else if (dd < $('#sale-date').value) bad($('#order-delivery'), 'Delivery cannot be before the order date.');
+      }
       const used = t.lines.filter((l) => l.productId || l.quantity);
       if (!used.length) { ok = false; UI.formError(form, 'Add at least one product.'); }
       used.forEach((l) => {
@@ -944,12 +1016,19 @@
       else if (t.discP > t.subP) bad($('#sale-discount'), 'Discount cannot be more than the subtotal.');
       if (!RecordSale.editing) {
         if (!R.money($('#sale-received').value || '0')) bad($('#sale-received'), 'Amount must be ₹0 or more.');
-        else if (t.recP > t.totP) bad($('#sale-received'), 'Amount received cannot be more than the grand total.');
-      } else if (t.recP > t.totP) { ok = false; UI.formError(form, `${Fmt.inr(t.recP / 100)} has already been received, which is more than the new total. Record a refund on this sale first.`); }
+        else if (t.recP > t.totP) bad($('#sale-received'), `${order ? 'Advance' : 'Amount received'} cannot be more than the grand total.`);
+      } else if (t.recP > t.totP) { ok = false; UI.formError(form, `${Fmt.inr(t.recP / 100)} has already been received, which is more than the new total. Record a refund first.`); }
       if (!ok) { if (!$('.form-error', form).textContent) UI.formError(form, 'Please correct the highlighted fields.'); return; }
 
       const items = used.map((l) => ({ productId: l.productId, unit: l.unit, quantity: Number(l.quantity), unitPrice: Number(l.unitPrice) }));
       const base = { date: $('#sale-date').value, customerName: $('#sale-customer').value.trim() || 'Walk-in', items, discount: Number($('#sale-discount').value || 0), notes: $('#sale-notes').value.trim() };
+      if (order) {
+        const o = { orderDate: base.date, deliveryDate: $('#order-delivery').value, customerName: base.customerName, phone: $('#order-phone').value.trim(), items, discount: base.discount, notes: base.notes };
+        const done = async () => { RecordSale.editing = null; RecordSale.mode = 'sale'; RecordSale.reset(); loadCore().catch(() => {}); Router.go('orders'); };
+        if (RecordSale.editing) await submitWrite(form, 'updateOrder', Object.assign({ orderId: RecordSale.editing.order.orderId }, o), done);
+        else await submitWrite(form, 'saveOrder', Object.assign(o, { advance: Number($('#sale-received').value || 0), advanceMethod: $('#sale-method').value, advanceReference: $('#sale-ref').value.trim() }), done);
+        return;
+      }
       if (RecordSale.editing) {
         await submitWrite(form, 'updateSale', Object.assign({ saleId: RecordSale.editing.sale.saleId }, base), async () => {
           RecordSale.editing = null; RecordSale.reset(); loadCore().catch(() => {}); Router.go('sales');
@@ -969,11 +1048,11 @@
       if (d.sale.status !== 'ACTIVE') { UI.toast('A cancelled bill cannot be edited.', 'error'); return; }
       UI.close('dlg-view');
       if (!RecordSale.started) { RecordSale.init(); RecordSale.started = true; }
-      RecordSale.reset();
-      $('#page-record-sale').dataset.title = 'Edit Bill';
+      RecordSale.mode = 'sale'; RecordSale.reset();
+      RecordSale.editing = { kind: 'sale', sale: d.sale, items: d.items, received: d.sale.amountReceived };
+      RecordSale.setMode('sale');
       Router.go('record-sale');
       const form = $('#form-sale');
-      RecordSale.editing = { sale: d.sale, items: d.items, received: d.sale.amountReceived };
       freshRequest(form);
       $('#sale-id').value = d.sale.saleId;
       $('#sale-date').value = d.sale.date;
@@ -988,7 +1067,32 @@
       $('#sale-edit-received').textContent = Fmt.inr(d.sale.amountReceived);
       $('#sale-submit').textContent = 'Save changes';
       $('#sale-reset').textContent = 'Stop editing';
-      $('#page-title').textContent = 'Edit Bill';
+      RecordSale.setTitle();
+      RecordSale.recalc();
+    },
+    async editOrder(orderId) {
+      let d;
+      try { d = (await Api.call('getOrder', { orderId })).data; } catch (err) { UI.toast(err.message, 'error'); return; }
+      const o = d.order;
+      if (!o.open) { UI.toast('Only open orders can be edited.', 'error'); return; }
+      UI.close('dlg-view');
+      if (!RecordSale.started) { RecordSale.init(); RecordSale.started = true; }
+      RecordSale.mode = 'order'; RecordSale.reset();
+      RecordSale.editing = { kind: 'order', order: o, received: o.received };
+      RecordSale.nextMode = null;
+      Router.go('record-sale');
+      freshRequest($('#form-sale'));
+      $('#sale-date').value = o.orderDate; $('#order-delivery').value = o.deliveryDate;
+      $('#sale-customer').value = o.customerName; $('#order-phone').value = o.phone || '';
+      $('#sale-discount').value = o.discount; $('#sale-notes').value = o.notes || '';
+      $('#sale-lines').innerHTML = '';
+      o.items.forEach((i) => RecordSale.addLine({ productId: i.productName, unit: i.unit, quantity: i.quantity, unitPrice: i.unitPrice }));
+      $('#sale-edit-banner').hidden = false;
+      $('#sale-edit-banner').innerHTML = `Editing order <b>${esc(o.orderId)}</b> for ${esc(o.customerName)}. The old lines are kept in the sheet marked EDITED. Advances stay as they are.`;
+      $('#sale-payment-new').hidden = true; $('#sale-payment-edit').hidden = false;
+      $('#sale-edit-received').textContent = Fmt.inr(o.received);
+      $('#sale-reset').textContent = 'Stop editing';
+      RecordSale.setMode('order');
       RecordSale.recalc();
     }
   };
@@ -1112,13 +1216,17 @@
       if (Router.current === 'dashboard') Dashboard.load();
       if (Router.current === 'customers') Customers.load();
       if (Router.current === 'reports' && Reports.data) Reports.load();
+      if (Router.current === 'orders') Orders.load();
     }
   };
 
   const Payments = {
     init() { $('#form-payment').addEventListener('submit', Payments.save); $('#pay-type').addEventListener('change', Payments.syncType); },
-    sale: null,
-    open(sale, type) {
+    sale: null, kind: 'sale',
+    /** kind 'order': an advance (or advance refund) on an open order. */
+    open(sale, type, kind = 'sale') {
+      Payments.kind = kind;
+      if (kind === 'order') sale = { saleId: sale.orderId, customerName: sale.customerName, date: sale.orderDate, totalAmount: sale.totalAmount, amountReceived: sale.received, balanceDue: sale.balance };
       Payments.sale = sale;
       const form = $('#form-payment');
       form.reset(); UI.clearInvalid(form); freshRequest(form);
@@ -1133,19 +1241,20 @@
     syncType() {
       const refund = $('#pay-type').value === 'REFUND', s = Payments.sale;
       $('#pay-amount').value = refund ? (s.amountReceived || 0).toFixed(2) : (s.balanceDue || 0).toFixed(2);
-      $('#dlg-payment-title').textContent = refund ? 'Record refund' : 'Record payment';
+      $('#dlg-payment-title').textContent = Payments.kind === 'order' ? (refund ? 'Refund advance' : 'Record advance') : (refund ? 'Record refund' : 'Record payment');
     },
     async save(e) {
       e.preventDefault();
       const form = e.target, s = Payments.sale, refund = $('#pay-type').value === 'REFUND';
       const limit = refund ? s.amountReceived : s.balanceDue;
       const ok = validate(form, [
-        ['date', (v) => R.notFuture(v) && v >= s.date, 'Date must be between the sale date and today.'],
+        ['date', (v) => R.notFuture(v) && v >= s.date, `Date must be between the ${Payments.kind === 'order' ? 'order' : 'sale'} date and today.`],
         ['amount', (v) => R.money(v) && Number(v) > 0 && toPaise(v) <= toPaise(limit), refund ? `Refund must be more than ₹0 and at most ${Fmt.inr(limit)}.` : `Payment must be more than ₹0 and at most the balance ${Fmt.inr(limit)}.`]
       ]);
       if (!ok) return;
       const d = formData(form); d.amount = Number(d.amount);
-      await submitWrite(form, 'savePayment', d, async () => { UI.close('dlg-payment'); SalesHistory.refreshIfVisible(); });
+      if (Payments.kind === 'order') { d.orderId = d.saleId; delete d.saleId; }
+      await submitWrite(form, Payments.kind === 'order' ? 'saveOrderPayment' : 'savePayment', d, async () => { UI.close('dlg-payment'); SalesHistory.refreshIfVisible(); });
     }
   };
 
@@ -1175,6 +1284,241 @@
       const payload = { saleId: d.saleId, reason: d.reason, confirmReceived: Number(d.confirmReceived) };
       if (!$('#cancel-received-box').hidden) Object.assign(payload, { receivedHandling: Cancel.handling(), refundMethod: d.refundMethod });
       await submitWrite(form, 'cancelSale', payload, async () => { UI.close('dlg-cancel'); SalesHistory.refreshIfVisible(); });
+    }
+  };
+
+  /* ---------- Current Orders (taken now, delivered later) ---------- */
+  /** "Overdue 2 days" / "Today" / "Tomorrow" / "In 5 days" for an open order. */
+  function dueBadge(o) {
+    if (!o.open) return `<span class="due">${Fmt.date(o.deliveryDate)}</span>`;
+    const n = o.daysLeft;
+    if (n < 0) return `<span class="due bad">Overdue ${-n} day${n === -1 ? '' : 's'}</span>`;
+    if (n === 0) return '<span class="due warn">Today</span>';
+    if (n === 1) return '<span class="due soon">Tomorrow</span>';
+    return `<span class="due">In ${n} days</span>`;
+  }
+  function weekdayDate(ymd) {
+    const [y, m, d] = ymd.split('-').map(Number);
+    return new Date(Date.UTC(y, m - 1, d)).toLocaleDateString('en-IN', { weekday: 'short', day: 'numeric', month: 'short', timeZone: 'UTC' });
+  }
+  function orderPill(status) {
+    const cls = { Pending: 'warn', Ready: 'good', Delivered: 'paid', Cancelled: 'cancelled' }[status] || '';
+    return `<span class="pill ${cls}">${esc(status === 'Pending' ? 'To make' : status)}</span>`;
+  }
+  /** Pieces → "80 pcs (10 boxes)" when it divides into boxes. */
+  function pcs(n) {
+    const b = State.boxSize || 8, boxes = Math.floor(n / b), rest = n % b;
+    return `${Fmt.qty(n)} pcs` + (boxes ? `<span class="sub">${boxes} box${boxes === 1 ? '' : 'es'}${rest ? ` + ${rest}` : ''}</span>` : '');
+  }
+  /** WhatsApp link with a ready-made reminder (Indian 10-digit numbers get +91). */
+  function whatsapp(o) {
+    let n = String(o.phone || '').replace(/\D/g, '');
+    if (n.length === 10) n = '91' + n;
+    if (n.length < 11) return '';
+    const msg = `Hello ${o.customerName}, your laddoo order (${o.products}) will be ready on ${Fmt.date(o.deliveryDate)}.` + (o.balance > 0 ? ` Balance to pay: ${Fmt.inr(o.balance)}.` : '') + ' Thank you!';
+    return `https://wa.me/${n}?text=${encodeURIComponent(msg)}`;
+  }
+
+  const Orders = {
+    view: 'open', q: '', data: null, timer: 0,
+    init() {
+      $('#orders-view').addEventListener('click', (e) => {
+        const b = e.target.closest('[data-view]'); if (!b) return;
+        Orders.view = b.dataset.view; Orders.load();
+      });
+      $('#orders-q').addEventListener('input', () => { clearTimeout(Orders.timer); Orders.timer = setTimeout(() => { Orders.q = $('#orders-q').value.trim(); Orders.load(); }, 120); });
+      $('#btn-new-order').addEventListener('click', (e) => { e.preventDefault(); RecordSale.startOrder(); });
+      $('#orders-export').addEventListener('click', Orders.exportCsv);
+      $('#orders-list').addEventListener('click', Orders.onAction);
+    },
+    show() { return Orders.load(); },
+    async load() {
+      $$('#orders-view [data-view]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.view === Orders.view)));
+      if (!Orders.data) $('#orders-list').innerHTML = UI.loadingBlock();
+      const seq = Orders.seq = (Orders.seq || 0) + 1;   // a slow, older answer must not overwrite a newer one
+      try {
+        const d = (await Api.call('getOrders', { view: Orders.view, q: Orders.q })).data;
+        if (seq !== Orders.seq) return;
+        Orders.data = d;
+        Orders.render();
+      } catch (err) { $('#orders-list').innerHTML = UI.errorBlock(err); }
+    },
+    render() {
+      const d = Orders.data, m = d.summary;
+      $$('#orders-view [data-count]').forEach((el) => { const n = d.counts[el.dataset.count]; el.textContent = n ? n : ''; });
+      Orders.badge(m.overdue + m.dueToday);
+      const card = (cls, label, value, note) => `<div class="metric ${cls}"><span class="metric-label">${esc(label)}</span><span class="metric-value">${value}</span>${note ? `<span class="metric-note">${note}</span>` : ''}</div>`;
+      $('#orders-metrics').innerHTML = [
+        card('is-revenue', 'Open orders', Fmt.qty(m.openCount), `Worth ${Fmt.inr(m.openValue)} · ${m.pending} to make, ${m.ready} ready`),
+        card('is-due', 'Due today', Fmt.qty(m.dueToday), `${m.dueTomorrow} tomorrow · ${m.thisWeek} in the next 7 days`),
+        card(m.overdue ? 'is-alert' : 'is-cash', 'Overdue', `<span class="${m.overdue ? 'neg' : ''}">${Fmt.qty(m.overdue)}</span>`, m.overdue ? 'Delivery date has passed' : 'Nothing late'),
+        card('is-cash', 'Advance received', Fmt.inr(m.advanceHeld), `${Fmt.inr(m.toCollect)} to collect on delivery`)
+      ].join('');
+
+      const rows = d.rows;
+      const label = { open: 'open orders', Pending: 'orders to make', Ready: 'ready orders', Delivered: 'delivered orders', Cancelled: 'cancelled orders', all: 'orders' }[d.view];
+      $('#orders-list').innerHTML = rows.length ? rows.map(Orders.card).join('')
+        : `<div class="panel">${UI.empty(Orders.q ? 'No orders match your search' : `No ${label}`, d.view === 'open' && !Orders.q ? 'Take an order with “New order” and it shows up here until it is delivered.' : '')}</div>`;
+
+      const mk = d.toMake;
+      Orders.exportMake = mk;
+      const when = (x) => [x.week ? `${Fmt.qty(x.week)} this week` : '', x.later ? `${Fmt.qty(x.later)} later` : ''].filter(Boolean).join(' · ');
+      $('#orders-make').innerHTML = mk.length ? table([
+        { label: 'Item', render: (x) => `<b>${esc(x.productName)}</b><span class="sub">${x.orders} order${x.orders === 1 ? '' : 's'}${when(x) ? ' · ' + when(x) : ''}</span>` },
+        { label: 'By tomorrow', num: true, render: (x) => (x.now ? `<b class="make-now">${Fmt.qty(x.now)}</b>` : '–') },
+        { label: 'Total pcs', num: true, render: (x) => pcs(x.total).replace(' pcs', '') }
+      ], mk) + `<p class="muted small" style="margin-top:8px">Counted in pieces (1 box = ${State.boxSize || 8} pieces). Mark an order <b>Ready</b> once it is made and it drops off this list.</p>`
+        : UI.empty('Nothing to make', 'All open orders are ready, or there are none.');
+    },
+    card(o) {
+      const cls = o.overdue ? 'is-overdue' : o.open && o.daysLeft === 0 ? 'is-today' : o.status === 'Ready' ? 'is-ready' : !o.open ? 'is-closed' : '';
+      const wa = o.open ? whatsapp(o) : '';
+      const id = esc(o.orderId);
+      const acts = o.open ? [
+        `<button class="btn btn-primary btn-sm" data-act="deliver" data-id="${id}"><svg><use href="#i-truck"/></svg>Deliver</button>`,
+        o.status === 'Pending' ? `<button class="btn btn-secondary btn-sm" data-act="ready" data-id="${id}"><svg><use href="#i-check"/></svg>Mark ready</button>`
+          : `<button class="link-btn" data-act="pending" data-id="${id}">Not ready yet</button>`,
+        `<button class="link-btn" data-act="pay" data-id="${id}">${o.received > 0 ? 'Add advance' : 'Take advance'}</button>`,
+        `<button class="link-btn" data-act="edit" data-id="${id}">Edit</button>`,
+        `<button class="link-btn" data-act="view" data-id="${id}">Details</button>`,
+        `<button class="link-btn danger" data-act="cancel" data-id="${id}">Cancel</button>`
+      ] : [
+        o.status === 'Delivered' ? `<button class="link-btn" data-view-sale="${id}">Open bill</button>` : '',
+        `<button class="link-btn" data-act="view" data-id="${id}">Details</button>`
+      ];
+      return `<article class="order-card ${cls}">
+        <div class="oc-top">${dueBadge(o)}<span class="oc-date">${o.open ? 'Deliver ' : 'Due '}${esc(weekdayDate(o.deliveryDate))}</span>${orderPill(o.status)}</div>
+        <div class="oc-who"><h3>${esc(o.customerName)}</h3>${o.phone ? `<a class="small" href="tel:${esc(o.phone.replace(/[^\d+]/g, ''))}"><svg><use href="#i-phone"/></svg>${esc(o.phone)}</a>` : ''}${wa ? `<a class="small" href="${esc(wa)}" target="_blank" rel="noopener">WhatsApp</a>` : ''}</div>
+        <ul class="oc-items">${o.items.map((i) => `<li><b>${esc(i.productName)}</b> × ${Fmt.qty(i.quantity)} ${esc(i.unit)}${i.unit === 'Box' ? ` <span class="muted">(${Fmt.qty(i.pieces)} pcs)</span>` : ''}</li>`).join('')}</ul>
+        ${o.notes ? `<p class="small oc-notes">${esc(o.notes)}</p>` : ''}
+        <div class="oc-money"><span>Total <b>${Fmt.inr(o.totalAmount)}</b></span><span>Advance <b>${Fmt.inr(o.received)}</b></span>${o.status !== 'Cancelled' ? `<span>Balance <b class="${o.balance > 0 ? 'neg' : ''}">${Fmt.inr(o.balance)}</b></span>` : ''}<span class="muted small">${id} · taken ${Fmt.date(o.orderDate)}</span></div>
+        <div class="oc-actions">${acts.join('')}</div>
+      </article>`;
+    },
+    find(id) { return (Orders.data && Orders.data.rows.find((o) => o.orderId === id)) || null; },
+    async onAction(e) {
+      const b = e.target.closest('[data-act]'); if (!b) return;
+      const id = b.dataset.id, o = Orders.find(id);
+      const act = b.dataset.act;
+      if (act === 'view') return Orders.viewOrder(id);
+      if (act === 'edit') return RecordSale.editOrder(id);
+      if (!o) return;
+      if (act === 'deliver') return Deliver.open(o);
+      if (act === 'cancel') return CancelOrder.open(o);
+      if (act === 'pay') return Payments.open(o, 'PAYMENT', 'order');
+      if (act === 'ready' || act === 'pending') {
+        UI.setBusy(b, true);
+        try { const res = await Api.call('setOrderStatus', { orderId: id, status: act === 'ready' ? 'Ready' : 'Pending' }, { requestId: uuid() }); UI.toast(res.message); await Orders.load(); }
+        catch (err) { UI.toast(err.message, 'error'); UI.setBusy(b, false); }
+      }
+    },
+    async viewOrder(id) {
+      $('#dlg-view-title').textContent = 'Order ' + id;
+      $('#dlg-view-body').innerHTML = UI.loadingBlock(); $('#dlg-view-foot').innerHTML = '';
+      UI.open('dlg-view');
+      let d;
+      try { d = (await Api.call('getOrder', { orderId: id })).data; } catch (err) { $('#dlg-view-body').innerHTML = UI.errorBlock(err); return; }
+      const o = d.order;
+      $('#dlg-view-body').innerHTML = `<dl class="kv">
+        <div><dt>Customer</dt><dd>${esc(o.customerName)}</dd></div>
+        <div><dt>Phone</dt><dd>${o.phone ? `<a href="tel:${esc(o.phone.replace(/[^\d+]/g, ''))}">${esc(o.phone)}</a>` : '–'}</dd></div>
+        <div><dt>Status</dt><dd>${orderPill(o.status)}</dd></div>
+        <div><dt>Order date</dt><dd>${Fmt.date(o.orderDate)}</dd></div>
+        <div><dt>Delivery</dt><dd>${esc(weekdayDate(o.deliveryDate))} ${o.open ? dueBadge(o) : ''}</dd></div>
+        <div><dt>Total</dt><dd>${Fmt.inr(o.totalAmount)}</dd></div>
+        <div><dt>Advance / paid</dt><dd>${Fmt.inr(o.received)}</dd></div>
+        <div><dt>Balance</dt><dd>${Fmt.inr(o.balance)}</dd></div>
+      </dl>${o.notes ? `<p class="small">${esc(o.notes)}</p>` : ''}
+      <h3>Items</h3>${table([
+        { label: 'Item', render: (i) => esc(i.productName) },
+        { label: 'Qty', num: true, render: (i) => `${Fmt.qty(i.quantity)} ${esc(i.unit)}` },
+        { label: 'Pieces', num: true, render: (i) => Fmt.qty(i.pieces) },
+        { label: 'Price', num: true, render: (i) => Fmt.inr(i.unitPrice) },
+        { label: 'Line total', num: true, render: (i) => Fmt.inr(i.lineTotal) }
+      ], o.items)}${o.discount ? `<p class="small">Discount ${Fmt.inr(o.discount)}</p>` : ''}
+      <h3>Advances and payments</h3>${table([
+        { label: 'Date', render: (p) => Fmt.date(p.date) },
+        { label: 'Type', render: (p) => (p.type === 'REFUND' ? '<span class="pill warn">Refund</span>' : esc(p.notes || 'Payment')) },
+        { label: 'Method', render: (p) => esc(p.method) },
+        { label: 'Amount', num: true, render: (p) => (p.type === 'REFUND' ? '−' : '') + Fmt.inr(p.amount) },
+        { label: '', cls: 'actions', render: (p) => (p.status === 'VOID' ? '<span class="pill void">Void</span>' : '') }
+      ], d.payments, { empty: 'No advance taken', rowClass: (p) => (p.status === 'VOID' ? 'is-void' : '') })}`;
+      const foot = $('#dlg-view-foot');
+      foot.innerHTML = '<button class="btn btn-ghost" data-close>Close</button>' + (o.open
+        ? `${o.received > 0 ? '<button class="btn btn-danger-ghost" id="vo-refund">Refund advance</button>' : ''}<button class="btn btn-secondary" id="vo-edit">Edit</button><button class="btn btn-primary" id="vo-deliver">Deliver</button>`
+        : o.status === 'Delivered' ? `<button class="btn btn-secondary" data-view-sale="${esc(o.orderId)}">Open bill</button>` : '');
+      if (o.open) {
+        $('#vo-edit').onclick = () => RecordSale.editOrder(o.orderId);
+        $('#vo-deliver').onclick = () => { UI.close('dlg-view'); Deliver.open(o); };
+        if ($('#vo-refund')) $('#vo-refund').onclick = () => { UI.close('dlg-view'); Payments.open(o, 'REFUND', 'order'); };
+      }
+    },
+    badge(n) { const el = $('#nav-orders-badge'); el.hidden = !n; el.textContent = n || ''; el.title = n ? `${n} order${n === 1 ? '' : 's'} due today or overdue` : ''; },
+    exportCsv() {
+      const rows = (Orders.data && Orders.data.rows) || [];
+      Csv.download(`laddoo-orders-${Orders.view.toLowerCase()}_${Dates.today()}.csv`,
+        ['Order no.', 'Order date', 'Delivery date', 'Customer', 'Phone', 'Items', 'Total', 'Advance / paid', 'Balance', 'Status', 'Notes'],
+        rows.map((o) => [o.orderId, Fmt.date(o.orderDate), Fmt.date(o.deliveryDate), o.customerName, o.phone, o.products, o.totalAmount, o.received, o.balance, o.status, o.notes]));
+    }
+  };
+
+  const Deliver = {
+    order: null,
+    init() {
+      $('#form-deliver').addEventListener('submit', Deliver.save);
+      $('#deliver-full').addEventListener('click', () => { $('#deliver-received').value = Deliver.order.balance.toFixed(2); });
+      $('#deliver-none').addEventListener('click', () => { $('#deliver-received').value = '0'; });
+    },
+    open(o) {
+      Deliver.order = o;
+      const form = $('#form-deliver');
+      form.reset(); UI.clearInvalid(form); freshRequest(form);
+      form.elements.orderId.value = o.orderId;
+      $('#dlg-deliver-title').textContent = 'Deliver order · ' + o.customerName;
+      $('#deliver-info').innerHTML = `<div><b>${esc(o.customerName)}</b> · ${esc(o.orderId)}</div><div class="small">${esc(o.products)}</div><div class="small">Total ${Fmt.inr(o.totalAmount)} · Advance ${Fmt.inr(o.received)} · <b>Balance ${Fmt.inr(o.balance)}</b></div>`;
+      $('#deliver-date').value = Dates.today(); $('#deliver-date').max = Dates.today(); $('#deliver-date').min = o.orderDate;
+      $('#deliver-received').value = o.balance.toFixed(2);
+      $('#deliver-method').value = State.settings.defaultPaymentMethod;
+      UI.open('dlg-deliver');
+    },
+    async save(e) {
+      e.preventDefault();
+      const form = e.target, o = Deliver.order;
+      const ok = validate(form, [
+        ['date', (v) => R.notFuture(v) && v >= o.orderDate, 'Date must be between the order date and today.'],
+        ['amountReceived', (v) => R.money(v || '0') && toPaise(v) <= toPaise(o.balance), `Amount must be between ₹0 and the balance ${Fmt.inr(o.balance)}.`]
+      ]);
+      if (!ok) return;
+      const d = formData(form); d.amountReceived = Number(d.amountReceived || 0);
+      await submitWrite(form, 'deliverOrder', d, async () => { UI.close('dlg-deliver'); Core.stale = true; SalesHistory.refreshIfVisible(); });
+    }
+  };
+
+  const CancelOrder = {
+    init() {
+      $('#form-cancel-order').addEventListener('submit', CancelOrder.save);
+      $$('#form-cancel-order input[name="receivedHandling"]').forEach((r) => r.addEventListener('change', () => { $('#cancel-order-method-box').hidden = CancelOrder.handling() !== 'REFUND'; }));
+    },
+    handling() { const r = $('#form-cancel-order input[name="receivedHandling"]:checked'); return r ? r.value : 'REFUND'; },
+    open(o) {
+      const form = $('#form-cancel-order');
+      form.reset(); UI.clearInvalid(form); freshRequest(form);
+      form.elements.orderId.value = o.orderId; form.elements.confirmReceived.value = o.received;
+      $('#cancel-order-id').textContent = `${o.customerName}'s order (${Fmt.inr(o.totalAmount)}, due ${Fmt.date(o.deliveryDate)})`;
+      $('#cancel-order-adv-box').hidden = !(o.received > 0);
+      $('#cancel-order-adv').textContent = Fmt.inr(o.received);
+      $('#cancel-order-method').value = State.settings.defaultPaymentMethod;
+      $('#cancel-order-method-box').hidden = false;
+      UI.open('dlg-cancel-order');
+    },
+    async save(e) {
+      e.preventDefault();
+      const form = e.target;
+      if (!validate(form, [['reason', R.required, 'Please give a reason for cancelling.']])) return;
+      const d = formData(form);
+      const payload = { orderId: d.orderId, reason: d.reason, confirmReceived: Number(d.confirmReceived) };
+      if (!$('#cancel-order-adv-box').hidden) Object.assign(payload, { receivedHandling: CancelOrder.handling(), refundMethod: d.refundMethod });
+      await submitWrite(form, 'cancelOrder', payload, async () => { UI.close('dlg-cancel-order'); SalesHistory.refreshIfVisible(); });
     }
   };
 
@@ -1508,6 +1852,7 @@
   function start() {
     Router.register('dashboard', Dashboard);
     Router.register('record-sale', RecordSale);
+    Router.register('orders', Orders);
     Router.register('sales', SalesHistory);
     Router.register('expenses', Expenses);
     Router.register('customers', Customers);
@@ -1515,9 +1860,20 @@
     Router.register('backup', Backup);
     Shell.init();
     AddNew.track();
+    const clearOnEdit = (e) => {   // a highlighted field stops being red as soon as it is corrected
+      const el = e.target; if (!el.matches || !el.matches('input, select, textarea')) return;
+      if (el.getAttribute('aria-invalid') === 'true') { el.removeAttribute('aria-invalid'); const f = el.closest('.field') || el.parentElement; const m = f && $('.field-error', f); if (m) m.remove(); }
+      const form = el.closest('form'), fe = form && $('.form-error', form);
+      if (fe && !fe.hidden && !$('[aria-invalid="true"]', form)) { fe.hidden = true; fe.textContent = ''; }
+    };
+    document.addEventListener('input', clearOnEdit); document.addEventListener('change', clearOnEdit);
     Payments.init();
     Cancel.init();
+    Deliver.init();
+    CancelOrder.init();
     document.addEventListener('click', (e) => {
+      const o = e.target.closest('[data-view-order]');
+      if (o) { e.preventDefault(); Orders.viewOrder(o.dataset.viewOrder); return; }
       const a = e.target.closest('[data-view-sale]'); if (!a) return;
       e.preventDefault();
       SalesHistory.view(a.dataset.viewSale);

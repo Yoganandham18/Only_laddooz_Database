@@ -106,16 +106,18 @@ window.LaddooEngine = {
     const api = (function (SpreadsheetApp, Utilities, CacheService, PropertiesService, LockService, ContentService, console) {
 /* =============================================================================
  * MILLET LADDOO BUSINESS MANAGER — Google Apps Script backend (Code.gs)
- * Simple version 3.0 — sales, payments and expenses only (no stock tracking)
+ * Version 3.4 — sales, payments, expenses and current orders (no stock tracking)
  *
  * !! NO LOGIN !!  Anyone who has the web app URL (it is visible in config.js on
  * GitHub Pages) can read and change the data. Keep the link private and make a
  * copy of the Google Sheet regularly (File → Make a copy).
  *
- * GOOGLE SHEET: 3 tabs, created automatically by setup()
+ * GOOGLE SHEET: 4 tabs, created automatically (or by running setup())
  *   Sales     one row per product sold; rows of the same bill share a BillID
- *   Payments  money received per bill (a refund is a negative amount)
+ *   Payments  money received per bill or order advance (a refund is a negative amount)
  *   Expenses  money spent
+ *   Orders    orders to deliver later; one row per item, rows share an OrderID.
+ *             On delivery a bill is made in Sales with the same ID as the order.
  *
  * INSTALL
  *   1. Google Sheet → Extensions → Apps Script → paste this file and appsscript.json.
@@ -135,14 +137,18 @@ const CONFIG = {
     'Aluminium foil', 'Boxes and labels', 'Transportation', 'Electricity', 'Other expenses'],
   BOX_SIZE: 8,               // pieces in one box (used to count pieces sold in Insights)
   TZ: 'Asia/Kolkata',
-  VERSION: '3.3.0'
+  VERSION: '3.4.0'
 };
 
 const SHEETS = {
   Sales: ['BillID', 'Date', 'Customer', 'Product', 'Unit', 'Quantity', 'Price', 'Discount', 'Amount', 'Status', 'Notes'],
   Payments: ['PaymentID', 'BillID', 'Date', 'Amount', 'Method', 'Notes', 'Status'],
-  Expenses: ['ExpenseID', 'Date', 'Category', 'Description', 'Amount', 'Method', 'Notes', 'Status']
+  Expenses: ['ExpenseID', 'Date', 'Category', 'Description', 'Amount', 'Method', 'Notes', 'Status'],
+  // Orders taken now, delivered later. One row per item; rows of one order share the OrderID.
+  // Advances are rows in Payments with BillID = OrderID. On delivery the bill gets the same ID.
+  Orders: ['OrderID', 'OrderDate', 'DeliveryDate', 'Customer', 'Phone', 'Product', 'Unit', 'Quantity', 'Price', 'Discount', 'Amount', 'Status', 'Notes']
 };
+const ORDER_STATUS = { OPEN: 'Pending', READY: 'Ready', DELIVERED: 'Delivered', CANCELLED: 'Cancelled' };
 const NUMBER_COLS = new Set(['Quantity', 'Price', 'Discount', 'Amount']);
 const RUPEE_FORMAT = '"₹"#,##0.00';
 /** How a number cell looks in the sheet: money as ₹1,280.00, quantity as 20 (or 2.5). */
@@ -245,6 +251,13 @@ const V = {
     if (s > today_()) fail_('VALIDATION_ERROR', field + ' cannot be in the future.');
     return s;
   },
+  /** A valid date that may be in the future (delivery dates). */
+  day(v, field) {
+    const s = String(v || '').trim(), m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s);
+    const d = m && new Date(Date.UTC(+m[1], +m[2] - 1, +m[3]));
+    if (!m || d.getUTCMonth() !== +m[2] - 1 || d.getUTCDate() !== +m[3] || +m[1] < 2000 || +m[1] > 2100) fail_('VALIDATION_ERROR', field + ' is not a valid date.');
+    return s;
+  },
   num(v, field, opt) {
     opt = opt || {};
     if (v === '' || v === null || v === undefined) fail_('VALIDATION_ERROR', field + ' is required.');
@@ -289,7 +302,7 @@ function setup() {
     }
   });
   SpreadsheetApp.flush();
-  console.log(done.length ? done.join('\n') : 'All 3 sheets already exist. Nothing changed.');
+  console.log(done.length ? done.join('\n') : 'All sheets already exist. Nothing changed.');
   return done;
 }
 
@@ -314,7 +327,7 @@ function dateText_(v) {
   return t;
 }
 function readCell_(h, v) {
-  if (h === 'Date') return dateText_(v);
+  if (h === 'Date' || /Date$/.test(h)) return dateText_(v);
   if (v instanceof Date) return Utilities.formatDate(v, CONFIG.TZ, 'yyyy-MM-dd');
   if (NUMBER_COLS.has(h)) return v === '' || v === null ? '' : money_(v);
   const s = v === null || v === undefined ? '' : String(v);
@@ -540,6 +553,164 @@ function hGetSale_(p, db) {
   } };
 }
 
+/* ============================================================================
+ * Current orders: taken now, delivered later
+ * ========================================================================== */
+function orders_(db) {
+  if (db._orders) return db._orders;
+  const t = today_();
+  const pays = groupBy_(db.table('Payments').rows.filter(x => x.Status !== 'VOID'), 'BillID');
+  const lines = groupBy_(db.table('Orders').rows, 'OrderID');
+  const list = Object.keys(lines).filter(id => id).map(id => {
+    const all = lines[id], cur = all.filter(l => l.Status !== 'EDITED'), shown = cur.length ? cur : all, head = shown[0];
+    const code = String(head.Status || 'OPEN').toUpperCase(), status = ORDER_STATUS[code] || 'Pending';
+    const totP = shown.reduce((a, l) => a + paise_(l.Amount), 0);
+    const subP = shown.reduce((a, l) => a + Math.round(num_(l.Quantity) * num_(l.Price) * 100), 0);
+    const recP = (pays[id] || []).reduce((a, x) => a + paise_(x.Amount), 0);
+    const open = status === 'Pending' || status === 'Ready';
+    const days = head.DeliveryDate ? Math.round((Date.parse(head.DeliveryDate) - Date.parse(t)) / 86400000) : null;
+    return {
+      orderId: id, orderDate: head.OrderDate, deliveryDate: head.DeliveryDate, customerName: head.Customer || WALKIN, phone: head.Phone || '',
+      notes: head.Notes || '', status: status, open: open, daysLeft: days, overdue: open && days !== null && days < 0,
+      subtotal: subP / 100, discount: (subP - totP) / 100, totalAmount: totP / 100, received: recP / 100, balance: status === 'Cancelled' ? 0 : (totP - recP) / 100,
+      items: shown.map(l => ({ productName: l.Product, unit: l.Unit, quantity: num_(l.Quantity), unitPrice: r2_(l.Price), discount: r2_(l.Discount), lineTotal: r2_(l.Amount),
+        pieces: num_(l.Quantity) * (l.Unit === 'Box' ? CONFIG.BOX_SIZE : 1) })),
+      products: shown.map(l => l.Product + ' × ' + num_(l.Quantity) + ' ' + l.Unit).join(', '),
+      lines: cur, firstRow: Math.min.apply(null, all.map(l => l._row))
+    };
+  });
+  db._orders = { list: list, byId: {} };
+  list.forEach(o => { db._orders.byId[o.orderId] = o; });
+  return db._orders;
+}
+function publicOrder_(o) { const x = Object.assign({}, o); delete x.lines; delete x.firstRow; return x; }
+function openOrder_(db, id) {
+  const o = orders_(db).byId[id];
+  if (!o) fail_('NOT_FOUND', 'Order not found.');
+  if (!o.open) fail_('CONFLICT', 'This order is already ' + o.status.toLowerCase() + ' and cannot be changed.');
+  return o;
+}
+function orderFields_(p) {
+  const orderDate = V.date(p.orderDate, 'Order date');
+  const deliveryDate = V.day(p.deliveryDate, 'Delivery date');
+  if (deliveryDate < orderDate) fail_('VALIDATION_ERROR', 'Delivery date cannot be before the order date.');
+  return { orderDate: orderDate, deliveryDate: deliveryDate,
+    customer: V.str(p.customerName, 'Customer name', { required: true, max: 80 }),
+    phone: V.str(p.phone, 'Phone', { max: 20 }), notes: V.str(p.notes, 'Notes', { max: 300 }) };
+}
+function writeOrder_(db, id, f, lines, code) {
+  db.table('Orders').append(lines.map((l, i) => ({ OrderID: id, OrderDate: f.orderDate, DeliveryDate: f.deliveryDate, Customer: f.customer, Phone: f.phone,
+    Product: l.Product, Unit: l.Unit, Quantity: l.Quantity, Price: l.Price, Discount: l.Discount, Amount: l.Amount, Status: code, Notes: i === 0 ? f.notes : '' })));
+}
+
+function hSaveOrder_(p, db) {
+  const f = orderFields_(p), b = buildLines_(p.items, p.discount);
+  const advP = paise_(V.num(p.advance === '' || p.advance === undefined ? 0 : p.advance, 'Advance'));
+  if (advP > b.totP) fail_('VALIDATION_ERROR', 'Advance cannot be more than the order total (₹' + (b.totP / 100).toFixed(2) + ').');
+  const id = newId_('ORD');
+  writeOrder_(db, id, f, b.lines, 'OPEN');
+  if (advP > 0) db.table('Payments').append([{ PaymentID: newId_('PAY'), BillID: id, Date: f.orderDate, Amount: advP / 100,
+    Method: V.oneOf(p.advanceMethod || 'Cash', CONFIG.PAYMENT_METHODS, 'Advance method'), Notes: V.str('Advance ' + (p.advanceReference || ''), 'Reference', { max: 80 }).trim(), Status: 'ACTIVE' }]);
+  return { message: 'Order saved for ' + f.customer + ', delivery ' + f.deliveryDate.split('-').reverse().join('-') + '. Total ₹' + (b.totP / 100).toFixed(2) + ', balance ₹' + ((b.totP - advP) / 100).toFixed(2) + '.',
+    data: { orderId: id, totalAmount: b.totP / 100, received: advP / 100, balance: (b.totP - advP) / 100 } };
+}
+
+function hUpdateOrder_(p, db) {
+  const o = openOrder_(db, p.orderId), f = orderFields_(p), b = buildLines_(p.items, p.discount);
+  if (paise_(o.received) > b.totP) fail_('CONFLICT', '₹' + o.received.toFixed(2) + ' advance was already received, which is more than the new total. Record a refund first.');
+  const t = db.table('Orders'), code = o.status === 'Ready' ? 'READY' : 'OPEN';
+  o.lines.forEach(l => t.update(l, { Status: 'EDITED' }));
+  writeOrder_(db, o.orderId, f, b.lines, code);
+  return { message: 'Order updated.', data: { orderId: o.orderId, totalAmount: b.totP / 100 } };
+}
+
+function hSetOrderStatus_(p, db) {
+  const o = openOrder_(db, p.orderId), want = V.oneOf(p.status, ['Pending', 'Ready'], 'Status');
+  const t = db.table('Orders');
+  o.lines.forEach(l => t.update(l, { Status: want === 'Ready' ? 'READY' : 'OPEN' }));
+  return { message: want === 'Ready' ? 'Marked ready for ' + o.customerName + '.' : 'Moved back to pending.', data: { orderId: o.orderId, status: want } };
+}
+
+/** Advance / extra payment on an open order, or a refund of the advance. */
+function hSaveOrderPayment_(p, db) {
+  const o = openOrder_(db, p.orderId), date = V.date(p.date, 'Payment date');
+  if (date < o.orderDate) fail_('VALIDATION_ERROR', 'Payment date cannot be before the order date.');
+  const refund = p.type === 'REFUND', amtP = paise_(V.num(p.amount, 'Amount', { positive: true }));
+  if (!refund && amtP > paise_(o.balance)) fail_('VALIDATION_ERROR', 'Payment is more than the balance (₹' + o.balance.toFixed(2) + ').');
+  if (refund && amtP > paise_(o.received)) fail_('VALIDATION_ERROR', 'Refund cannot be more than the advance received.');
+  db.table('Payments').append([{ PaymentID: newId_('PAY'), BillID: o.orderId, Date: date, Amount: (refund ? -amtP : amtP) / 100,
+    Method: V.oneOf(p.method, CONFIG.PAYMENT_METHODS, 'Method'), Notes: V.str((refund ? 'Advance refund ' : 'Advance ') + (p.reference || ''), 'Notes', { max: 300 }).trim(), Status: 'ACTIVE' }]);
+  const bal = (paise_(o.balance) - (refund ? -amtP : amtP)) / 100;
+  return { message: (refund ? 'Refund' : 'Advance') + ' saved. Balance ₹' + bal.toFixed(2) + '.', data: { orderId: o.orderId, balance: bal } };
+}
+
+/** Delivered: the order becomes a normal bill with the SAME ID, so advances already count towards it. */
+function hDeliverOrder_(p, db) {
+  const o = openOrder_(db, p.orderId), date = V.date(p.date, 'Delivery date');
+  if (date < o.orderDate) fail_('VALIDATION_ERROR', 'Delivery date cannot be before the order date.');
+  if (bills_(db).byId[o.orderId]) fail_('CONFLICT', 'A bill for this order already exists.');
+  const recP = paise_(V.num(p.amountReceived === '' || p.amountReceived === undefined ? 0 : p.amountReceived, 'Amount received'));
+  if (recP > paise_(o.balance)) fail_('VALIDATION_ERROR', 'Amount received cannot be more than the balance (₹' + o.balance.toFixed(2) + ').');
+  const lines = o.lines.map(l => ({ Product: l.Product, Unit: l.Unit, Quantity: num_(l.Quantity), Price: num_(l.Price), Discount: num_(l.Discount), Amount: num_(l.Amount), Status: 'ACTIVE' }));
+  writeBill_(db, o.orderId, date, o.customerName, ('Order ' + o.orderId + (o.notes ? ' · ' + o.notes : '')).slice(0, 300), lines);
+  if (recP > 0) db.table('Payments').append([{ PaymentID: newId_('PAY'), BillID: o.orderId, Date: date, Amount: recP / 100,
+    Method: V.oneOf(p.paymentMethod || 'Cash', CONFIG.PAYMENT_METHODS, 'Payment method'), Notes: 'On delivery', Status: 'ACTIVE' }]);
+  const t = db.table('Orders');
+  o.lines.forEach(l => t.update(l, { Status: 'DELIVERED' }));
+  const bal = (paise_(o.balance) - recP) / 100;
+  return { message: 'Delivered. Bill ' + o.orderId + ' created' + (bal > 0 ? ', ₹' + bal.toFixed(2) + ' still to collect.' : ' and fully paid.'),
+    data: { orderId: o.orderId, saleId: o.orderId, balanceDue: bal } };
+}
+
+function hCancelOrder_(p, db) {
+  const o = openOrder_(db, p.orderId), reason = V.str(p.reason, 'Reason', { required: true, max: 200 });
+  const recP = paise_(o.received);
+  if (recP > 0) {
+    if (paise_(p.confirmReceived) !== recP) fail_('CONFLICT', 'The advance has changed. Please reload and try again.');
+    const how = V.oneOf(p.receivedHandling, ['REFUND', 'KEEP'], 'Advance');
+    if (how === 'REFUND') db.table('Payments').append([{ PaymentID: newId_('PAY'), BillID: o.orderId, Date: today_(), Amount: -recP / 100,
+      Method: V.oneOf(p.refundMethod || 'Cash', CONFIG.PAYMENT_METHODS, 'Refund method'), Notes: 'Advance refund: ' + reason, Status: 'ACTIVE' }]);
+  }
+  const t = db.table('Orders');
+  o.lines.forEach((l, i) => t.update(l, i === 0 ? { Status: 'CANCELLED', Notes: (l.Notes ? l.Notes + ' | ' : '') + 'Cancelled: ' + reason } : { Status: 'CANCELLED' }));
+  return { message: 'Order cancelled.', data: { orderId: o.orderId } };
+}
+
+/** Current Orders page: the list, what is due, and how many pieces of each item to make. */
+function hGetOrders_(p, db) {
+  const t = today_(), all = orders_(db).list, q = String(p.q || '').toLowerCase().trim();
+  const view = ['open', 'Pending', 'Ready', 'Delivered', 'Cancelled', 'all'].indexOf(p.view) >= 0 ? p.view : 'open';
+  const match = o => (view === 'all' || (view === 'open' ? o.open : o.status === view))
+    && (!q || o.customerName.toLowerCase().indexOf(q) >= 0 || o.orderId.toLowerCase().indexOf(q) >= 0 || o.phone.indexOf(q) >= 0 || o.products.toLowerCase().indexOf(q) >= 0);
+  const rows = all.filter(match).sort((a, b) => (view === 'open' || view === 'Pending' || view === 'Ready'
+    ? (a.deliveryDate.localeCompare(b.deliveryDate) || a.firstRow - b.firstRow) : (b.deliveryDate.localeCompare(a.deliveryDate) || b.firstRow - a.firstRow))).map(publicOrder_);
+  const open = all.filter(o => o.open), sumP = (arr, k) => arr.reduce((a, o) => a + paise_(o[k]), 0) / 100;
+  const week = addDays_(t, 7);
+  // pieces to make: only orders not yet ready
+  const make = {};
+  open.filter(o => o.status === 'Pending').forEach(o => o.items.forEach(it => {
+    const m = make[it.productName] = make[it.productName] || { productName: it.productName, now: 0, week: 0, later: 0, total: 0, orders: {} };
+    const bucket = o.deliveryDate <= addDays_(t, 1) ? 'now' : o.deliveryDate <= week ? 'week' : 'later';
+    m[bucket] += it.pieces; m.total += it.pieces; m.orders[o.orderId] = 1;
+  }));
+  return { data: { view: view, today: t, rows: rows,
+    summary: { openCount: open.length, openValue: sumP(open, 'totalAmount'), advanceHeld: sumP(open, 'received'), toCollect: sumP(open, 'balance'),
+      overdue: open.filter(o => o.deliveryDate < t).length, dueToday: open.filter(o => o.deliveryDate === t).length,
+      dueTomorrow: open.filter(o => o.deliveryDate === addDays_(t, 1)).length, thisWeek: open.filter(o => o.deliveryDate > t && o.deliveryDate <= week).length,
+      ready: open.filter(o => o.status === 'Ready').length, pending: open.filter(o => o.status === 'Pending').length },
+    toMake: Object.keys(make).map(k => Object.assign({}, make[k], { orders: Object.keys(make[k].orders).length, boxSize: CONFIG.BOX_SIZE })).sort((a, b) => b.total - a.total),
+    counts: { open: open.length, Pending: open.filter(o => o.status === 'Pending').length, Ready: open.filter(o => o.status === 'Ready').length,
+      Delivered: all.filter(o => o.status === 'Delivered').length, Cancelled: all.filter(o => o.status === 'Cancelled').length, all: all.length } } };
+}
+
+function hGetOrder_(p, db) {
+  const o = orders_(db).byId[p.orderId];
+  if (!o) fail_('NOT_FOUND', 'Order not found.');
+  return { data: { order: publicOrder_(o),
+    payments: db.table('Payments').rows.filter(x => x.BillID === o.orderId).map(x => ({ paymentId: x.PaymentID, date: x.Date,
+      amount: Math.abs(r2_(x.Amount)), type: num_(x.Amount) < 0 ? 'REFUND' : 'PAYMENT', method: x.Method, notes: x.Notes, status: x.Status || 'ACTIVE' })) } };
+}
+
 /* ---------- Customers (worked out from the Customer column of Sales) ---------- */
 function hGetCustomers_(p, db) {
   const m = {};
@@ -665,7 +836,10 @@ function hGetDashboard_(p, db) {
     charts: { daily: series_(bills, chartFrom, r.to, false), monthly: series_(bills, addMonths_(r.to.slice(0, 7), -11) + '-01', r.to, true), byProduct: byProduct_(db, r) },
     recentSales: bills_(db).list.filter(b => inRange_(b.date, r)).slice(0, 8).map(publicBill_),
     recentExpenses: activeExpenses_(db, r).reverse().slice(0, 8),
-    dueBills: due.slice().sort((a, b) => b.balanceDue - a.balanceDue).slice(0, 8).map(publicBill_)
+    dueBills: due.slice().sort((a, b) => b.balanceDue - a.balanceDue).slice(0, 8).map(publicBill_),
+    orders: (function () { const open = orders_(db).list.filter(o => o.open);
+      return { openCount: open.length, dueSoon: open.filter(o => o.deliveryDate <= addDays_(t, 2)).sort((a, b) => a.deliveryDate.localeCompare(b.deliveryDate)).slice(0, 8).map(publicOrder_),
+        overdue: open.filter(o => o.deliveryDate < t).length, dueToday: open.filter(o => o.deliveryDate === t).length }; })()
   } };
 }
 
@@ -761,10 +935,13 @@ function hExportData_(p, db) {
 }
 
 function hGetBootstrap_(p, db) {
+  const phones = {};
+  db.table('Orders').rows.forEach(r => { if (r.Phone && r.Customer) phones[String(r.Customer).trim().toLowerCase()] = String(r.Phone); });   // latest phone per customer
   return { data: { customers: hGetCustomers_(p, db).data.customers, today: today_(), version: CONFIG.VERSION,
+    orderCustomers: mergeNames_([], db.table('Orders').rows.map(r => r.Customer)), phones: phones, boxSize: CONFIG.BOX_SIZE,
     settings: { businessName: CONFIG.BUSINESS_NAME, paymentMethods: CONFIG.PAYMENT_METHODS, defaultPaymentMethod: CONFIG.PAYMENT_METHODS[0],
       expenseCategories: mergeNames_(CONFIG.EXPENSE_CATEGORIES, db.table('Expenses').rows.map(r => r.Category)) },
-    usedProducts: mergeNames_([], db.table('Sales').rows.map(r => r.Product)) } };
+    usedProducts: mergeNames_([], db.table('Sales').rows.map(r => r.Product).concat(db.table('Orders').rows.map(r => r.Product))) } };
 }
 
 /** The fixed list first, then any other names already typed in the sheet (new categories / items added on the spot). */
@@ -779,12 +956,14 @@ function mergeNames_(base, more) {
 function hCheckData_(p, db) {
   const issues = [], ids = bills_(db).byId;
   bills_(db).list.forEach(b => { if (b.status === 'ACTIVE' && b.balanceDue < 0) issues.push('Bill ' + b.saleId + ' is overpaid by ₹' + (-b.balanceDue).toFixed(2) + '.'); });
-  db.table('Payments').rows.forEach(x => { if (!ids[x.BillID]) issues.push('Payment ' + x.PaymentID + ' points to unknown bill ' + x.BillID + '.'); });
+  const orders = orders_(db).byId;
+  db.table('Payments').rows.forEach(x => { if (!ids[x.BillID] && !orders[x.BillID]) issues.push('Payment ' + x.PaymentID + ' points to unknown bill ' + x.BillID + '.'); });
+  orders_(db).list.forEach(o => { if (o.open && o.balance < 0) issues.push('Order ' + o.orderId + ' has more advance than its total.'); });
   return { message: issues.length ? issues.length + ' problem(s) found.' : 'Everything matches.',
     data: { issues: issues, counts: Object.keys(SHEETS).reduce((o, n) => { o[n] = db.table(n).rows.length; return o; }, {}) } };
 }
 
-/** All rows of the 3 tabs, already cleaned (numbers as numbers, dates as yyyy-MM-dd). The website works on this copy. */
+/** All rows of the tabs, already cleaned (numbers as numbers, dates as yyyy-MM-dd). The website works on this copy. */
 function snapshot_(db) {
   const tables = {};
   Object.keys(SHEETS).forEach(name => {
@@ -801,7 +980,10 @@ const ROUTES = {
   getReports: { fn: hGetReports_ }, exportData: { fn: hExportData_ }, checkData: { fn: hCheckData_ },
   saveSale: { write: true, fn: hSaveSale_ }, updateSale: { write: true, fn: hUpdateSale_ }, cancelSale: { write: true, fn: hCancelSale_ },
   savePayment: { write: true, fn: hSavePayment_ }, voidPayment: { write: true, fn: hVoidPayment_ },
-  saveExpense: { write: true, fn: hSaveExpense_ }, updateExpense: { write: true, fn: hUpdateExpense_ }, voidExpense: { write: true, fn: hVoidExpense_ }
+  saveExpense: { write: true, fn: hSaveExpense_ }, updateExpense: { write: true, fn: hUpdateExpense_ }, voidExpense: { write: true, fn: hVoidExpense_ },
+  getOrders: { fn: hGetOrders_ }, getOrder: { fn: hGetOrder_ },
+  saveOrder: { write: true, fn: hSaveOrder_ }, updateOrder: { write: true, fn: hUpdateOrder_ }, setOrderStatus: { write: true, fn: hSetOrderStatus_ },
+  saveOrderPayment: { write: true, fn: hSaveOrderPayment_ }, deliverOrder: { write: true, fn: hDeliverOrder_ }, cancelOrder: { write: true, fn: hCancelOrder_ }
 };
 
 /* ============================================================================
@@ -818,7 +1000,7 @@ const ROUTES = {
  */
 function tidySheet() {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
-  const noChips = { Sales: ['Product', 'Quantity', 'Price', 'Discount', 'Amount'], Payments: ['Amount'], Expenses: ['Category', 'Amount'] };
+  const noChips = { Sales: ['Product', 'Quantity', 'Price', 'Discount', 'Amount'], Payments: ['Amount'], Expenses: ['Category', 'Amount'], Orders: ['Product', 'Quantity', 'Price', 'Discount', 'Amount'] };
   const log = [];
   Object.keys(SHEETS).forEach(name => {
     const sh = ss.getSheetByName(name);

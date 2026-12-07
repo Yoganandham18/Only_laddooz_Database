@@ -421,3 +421,59 @@ th.sortable[aria-sort="descending"]::after { content: " ↓"; opacity: 1; }
 .headline .k { font-size: .75rem; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; }
 .headline .v { display: block; font-weight: 700; font-size: 1.05rem; margin-top: 2px; overflow-wrap: anywhere; }
 .headline .n { font-size: .82rem; color: var(--muted); }
+
+/* ---------- Sale now / Order for later switch ---------- */
+.mode-switch { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin-bottom: 16px; }
+.mode-btn { display: flex; align-items: center; gap: 12px; text-align: left; padding: 12px 14px; min-height: 60px; border-radius: var(--radius-sm); border: 2px solid var(--line); background: var(--surface); color: var(--ink); font: inherit; cursor: pointer; }
+.mode-btn svg { width: 24px; height: 24px; color: var(--muted); }
+.mode-btn b { display: block; font-size: .98rem; }
+.mode-btn small { display: block; color: var(--muted); font-size: .8rem; }
+.mode-btn[aria-checked="true"] { border-color: var(--primary); background: var(--primary-soft); }
+.mode-btn[aria-checked="true"] svg { color: var(--primary); }
+.mode-btn:disabled { cursor: default; opacity: .55; }
+.mode-btn[aria-checked="true"]:disabled { opacity: 1; }
+.quick-row.tight { margin: 4px 0 0; gap: 6px; }
+.quick-row.tight .chip { min-height: 32px; padding: 0 10px; font-size: .8rem; }
+
+/* ---------- Nav badge (orders due today / overdue) ---------- */
+.nav-badge { margin-left: auto; min-width: 22px; height: 22px; padding: 0 6px; border-radius: 999px; background: var(--accent); color: #fff; font-size: .75rem; font-weight: 700; display: inline-grid; place-items: center; }
+.chip .count { font-weight: 700; margin-left: 2px; }
+.chip .count:empty { display: none; }
+
+/* ---------- Current Orders ---------- */
+.metric.is-alert { border-top: 4px solid var(--bad); }
+.order-list { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.order-card { background: var(--surface); border: 1px solid var(--line); border-left: 5px solid var(--line); border-radius: var(--radius); padding: 14px 16px; display: flex; flex-direction: column; gap: 8px; box-shadow: var(--shadow); min-width: 0; }
+.order-card.is-overdue { border-left-color: var(--bad); }
+.order-card.is-today { border-left-color: var(--warn); }
+.order-card.is-ready { border-left-color: var(--good); }
+.order-card.is-closed { opacity: .85; box-shadow: none; }
+.oc-top { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.oc-top .pill { margin-left: auto; }
+.oc-date { font-weight: 600; font-size: .9rem; }
+.due { display: inline-flex; align-items: center; padding: 2px 10px; border-radius: 999px; font-size: .78rem; font-weight: 700; background: var(--surface-2); color: var(--muted); white-space: nowrap; }
+.due.bad { background: var(--bad-soft); color: var(--bad); }
+.due.warn { background: var(--warn-soft); color: var(--warn); }
+.due.soon { background: var(--primary-soft); color: var(--primary); }
+.oc-who { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
+.oc-who h3 { font-size: 1.1rem; }
+.oc-who a { display: inline-flex; align-items: center; gap: 4px; text-decoration: none; font-weight: 600; min-height: 32px; }
+.oc-who a svg { width: 16px; height: 16px; }
+.oc-items { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 4px 16px; font-size: .92rem; }
+.oc-notes { color: var(--muted); font-style: italic; }
+.oc-money { display: flex; flex-wrap: wrap; gap: 4px 18px; font-size: .9rem; font-variant-numeric: tabular-nums; }
+.oc-money .neg { color: var(--bad); }
+.oc-money .muted { margin-left: auto; }
+.oc-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; border-top: 1px dashed var(--line); padding-top: 10px; }
+.order-row .due { flex: none; }
+.order-row .pill { flex: none; }
+
+@media (max-width: 680px) {
+  .mode-switch { gap: 8px; }
+  .mode-btn { padding: 10px; gap: 8px; }
+  .mode-btn small { display: none; }
+  .oc-money .muted { margin-left: 0; width: 100%; }
+  .oc-actions .btn { flex: 1 1 auto; }
+  .bottom-nav a, .bottom-nav button { font-size: .68rem; }
+}
+.make-now { color: var(--accent); }

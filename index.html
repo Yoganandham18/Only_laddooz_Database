@@ -25,6 +25,10 @@
     <symbol id="i-gear" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3M5.3 5.3l2.1 2.1M16.6 16.6l2.1 2.1M5.3 18.7l2.1-2.1M16.6 7.4l2.1-2.1"/></symbol>
     <symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></symbol>
     <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 11a8 8 0 0 0-14.3-4.9L4 8M4 4v4h4M4 13a8 8 0 0 0 14.3 4.9L20 16M20 20v-4h-4"/></symbol>
+    <symbol id="i-clipboard" viewBox="0 0 24 24"><rect x="5" y="4" width="14" height="17" rx="2"/><path d="M9 4.5V3h6v1.5M9 10h6M9 14h6M9 18h3"/></symbol>
+    <symbol id="i-phone" viewBox="0 0 24 24"><path d="M5 4h3.5l1.5 4-2 1.5a11 11 0 0 0 6.5 6.5l1.5-2 4 1.5V19a2 2 0 0 1-2 2A16 16 0 0 1 3 6a2 2 0 0 1 2-2z"/></symbol>
+    <symbol id="i-truck" viewBox="0 0 24 24"><path d="M2 6h11v10H2zM13 9h4.5l3.5 3.5V16h-8"/><circle cx="6" cy="18" r="1.8"/><circle cx="17" cy="18" r="1.8"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.5L19 7"/></symbol>
     <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
     <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></symbol>
     <symbol id="i-more" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.3"/><circle cx="12" cy="12" r="1.3"/><circle cx="19" cy="12" r="1.3"/></symbol>
@@ -51,6 +55,7 @@
       <ul class="nav-list">
         <li><a href="#dashboard" data-route="dashboard"><svg><use href="#i-dashboard"/></svg>Dashboard</a></li>
         <li><a href="#record-sale" data-route="record-sale"><svg><use href="#i-cart"/></svg>Record Sale</a></li>
+        <li><a href="#orders" data-route="orders"><svg><use href="#i-clipboard"/></svg>Current Orders<span class="nav-badge" id="nav-orders-badge" hidden></span></a></li>
         <li><a href="#sales" data-route="sales"><svg><use href="#i-list"/></svg>Sales History</a></li>
         <li><a href="#expenses" data-route="expenses"><svg><use href="#i-wallet"/></svg>Expenses</a></li>
         <li><a href="#customers" data-route="customers"><svg><use href="#i-users"/></svg>Customers</a></li>
@@ -105,13 +110,17 @@
         </div>
         <div class="grid-2">
           <div class="panel">
-            <div class="panel-head"><h2>Sales by product</h2></div>
-            <div id="chart-products"></div>
+            <div class="panel-head"><h2>Orders to deliver</h2><a href="#orders" class="small" id="dash-orders-link">Current Orders</a></div>
+            <div id="dash-orders"></div>
           </div>
           <div class="panel">
             <div class="panel-head"><h2>Money still to collect</h2><a href="#sales" class="small">Sales History</a></div>
             <div id="dash-due"></div>
           </div>
+        </div>
+        <div class="panel">
+          <div class="panel-head"><h2>Sales by product</h2></div>
+          <div id="chart-products"></div>
         </div>
         <div class="grid-2">
           <div class="panel">
@@ -131,13 +140,21 @@
         <form id="form-sale" class="sale-layout" novalidate>
           <input type="hidden" id="sale-id" name="saleId">
           <div class="panel">
+            <div class="mode-switch" role="radiogroup" aria-label="What are you recording?" id="sale-mode">
+              <button type="button" role="radio" class="mode-btn" data-mode="sale" aria-checked="true"><svg><use href="#i-cart"/></svg><span><b>Sale now</b><small>Customer takes it today</small></span></button>
+              <button type="button" role="radio" class="mode-btn" data-mode="order" aria-checked="false"><svg><use href="#i-clipboard"/></svg><span><b>Order for later</b><small>Deliver on a future date</small></span></button>
+            </div>
             <div class="form-grid">
-              <div class="field"><label for="sale-date">Sale date</label><input type="date" id="sale-date" name="date" required></div>
+              <div class="field"><label for="sale-date" id="sale-date-label">Sale date</label><input type="date" id="sale-date" name="date" required></div>
               <div class="field">
                 <label for="sale-customer">Customer</label>
                 <input id="sale-customer" name="customerName" list="customer-list" maxlength="80" placeholder="Walk-in (leave empty)" autocomplete="off">
                 <datalist id="customer-list"></datalist>
               </div>
+              <div class="field order-only" hidden><label for="order-delivery">Delivery date</label><input type="date" id="order-delivery" name="deliveryDate">
+                <div class="quick-row tight" id="order-delivery-quick"><button type="button" class="chip" data-days="0">Today</button><button type="button" class="chip" data-days="1">Tomorrow</button><button type="button" class="chip" data-days="2">In 2 days</button><button type="button" class="chip" data-days="7">In a week</button></div>
+              </div>
+              <div class="field order-only" hidden><label for="order-phone">Phone <span class="optional">optional</span></label><input type="tel" id="order-phone" name="phone" maxlength="20" inputmode="tel" autocomplete="off" placeholder="For delivery reminders"></div>
             </div>
             <h2 class="section-title">Items</h2>
             <div id="sale-lines" class="sale-lines"></div>
@@ -146,7 +163,7 @@
           </div>
 
           <aside class="panel sale-summary">
-            <h2>Bill</h2>
+            <h2 id="sum-title">Bill</h2>
             <dl class="totals">
               <div><dt>Subtotal</dt><dd id="sum-subtotal">₹0.00</dd></div>
               <div class="field-row">
@@ -156,10 +173,11 @@
               <div class="grand"><dt>Grand total</dt><dd id="sum-total">₹0.00</dd></div>
             </dl>
             <div id="sale-payment-new">
-              <div class="field"><label for="sale-received">Amount received now (₹)</label><input type="number" id="sale-received" name="amountReceived" min="0" step="0.01" inputmode="decimal" value="0"></div>
+              <div class="field"><label for="sale-received" id="sale-received-label">Amount received now (₹)</label><input type="number" id="sale-received" name="amountReceived" min="0" step="0.01" inputmode="decimal" value="0"></div>
               <div class="quick-row">
                 <button type="button" class="chip" id="sale-paid-full">Paid in full</button>
                 <button type="button" class="chip" id="sale-paid-none">Not paid yet</button>
+                <button type="button" class="chip order-only" id="sale-paid-half" hidden>Half</button>
               </div>
               <div class="form-grid tight">
                 <div class="field"><label for="sale-method">Payment method</label><select id="sale-method" name="paymentMethod"></select></div>
@@ -180,6 +198,31 @@
             </div>
           </aside>
         </form>
+      </section>
+
+      <!-- ============ CURRENT ORDERS ============ -->
+      <section id="page-orders" class="page" data-title="Current Orders" hidden>
+        <div class="toolbar">
+          <div class="chips" role="group" aria-label="Which orders" id="orders-view">
+            <button type="button" class="chip" data-view="open" aria-pressed="true">Open <span class="count" data-count="open"></span></button>
+            <button type="button" class="chip" data-view="Pending">To make <span class="count" data-count="Pending"></span></button>
+            <button type="button" class="chip" data-view="Ready">Ready <span class="count" data-count="Ready"></span></button>
+            <button type="button" class="chip" data-view="Delivered">Delivered <span class="count" data-count="Delivered"></span></button>
+            <button type="button" class="chip" data-view="Cancelled">Cancelled <span class="count" data-count="Cancelled"></span></button>
+            <button type="button" class="chip" data-view="all">All</button>
+          </div>
+          <input type="search" id="orders-q" placeholder="Customer, phone, item or order no." aria-label="Search orders">
+          <button type="button" class="btn btn-ghost btn-sm" id="orders-export"><svg><use href="#i-download"/></svg>CSV</button>
+          <a href="#record-sale" class="btn btn-primary" id="btn-new-order"><svg><use href="#i-plus"/></svg>New order</a>
+        </div>
+        <div id="orders-metrics" class="metric-grid"></div>
+        <div class="grid-2 wide-left">
+          <div id="orders-list" class="order-list"></div>
+          <div class="panel">
+            <div class="panel-head"><h2>Laddoos to make</h2><span class="muted small">orders not yet ready</span></div>
+            <div id="orders-make"></div>
+          </div>
+        </div>
       </section>
 
       <!-- ============ SALES HISTORY ============ -->
@@ -280,6 +323,7 @@
                 <button type="button" class="btn btn-secondary" data-export="Sales">Sales</button>
                 <button type="button" class="btn btn-secondary" data-export="Payments">Payments</button>
                 <button type="button" class="btn btn-secondary" data-export="Expenses">Expenses</button>
+                <button type="button" class="btn btn-secondary" data-export="Orders">Orders</button>
               </div>
             </div>
             <div class="panel">
@@ -305,6 +349,7 @@
   <nav class="bottom-nav" aria-label="Quick navigation">
     <a href="#dashboard" data-route="dashboard"><svg><use href="#i-dashboard"/></svg><span>Home</span></a>
     <a href="#record-sale" data-route="record-sale"><svg><use href="#i-cart"/></svg><span>Sell</span></a>
+    <a href="#orders" data-route="orders"><svg><use href="#i-clipboard"/></svg><span>Orders</span></a>
     <a href="#sales" data-route="sales"><svg><use href="#i-list"/></svg><span>Sales</span></a>
     <a href="#expenses" data-route="expenses"><svg><use href="#i-wallet"/></svg><span>Expenses</span></a>
     <button type="button" id="bottom-more"><svg><use href="#i-more"/></svg><span>More</span></button>
@@ -346,7 +391,7 @@
     <div class="dialog-body">
       <input type="hidden" name="saleId">
       <input type="hidden" name="confirmReceived">
-      <p>Cancelling returns all items of <b id="cancel-sale-id"></b> to stock and removes the sale from revenue. The sale stays in history marked <b>Cancelled</b>.</p>
+      <p>Cancelling removes <b id="cancel-sale-id"></b> from sales revenue. It stays in history marked <b>Cancelled</b>.</p>
       <div class="field"><label for="cancel-reason">Reason</label><input id="cancel-reason" name="reason" maxlength="300" required placeholder="e.g. Order cancelled by customer"></div>
       <div id="cancel-received-box" class="info-box" hidden>
         <p><b id="cancel-received"></b> was received for this sale. What happened to that money?</p>
@@ -357,6 +402,44 @@
       <p class="form-error" role="alert" hidden></p>
     </div>
     <footer class="dialog-foot"><button type="button" class="btn btn-ghost" data-close>Keep sale</button><button type="submit" class="btn btn-danger">Cancel sale</button></footer>
+  </form>
+</dialog>
+
+<dialog id="dlg-deliver" class="dialog" aria-labelledby="dlg-deliver-title">
+  <form id="form-deliver" method="dialog" novalidate>
+    <header class="dialog-head"><h2 id="dlg-deliver-title">Deliver order</h2><button type="button" class="icon-btn" data-close aria-label="Close"><svg><use href="#i-x"/></svg></button></header>
+    <div class="dialog-body">
+      <input type="hidden" name="orderId">
+      <div id="deliver-info" class="info-box"></div>
+      <p class="small muted">A bill is made in Sales History with the same number as the order. The advance already counts towards it.</p>
+      <div class="form-grid">
+        <div class="field"><label for="deliver-date">Delivered on</label><input type="date" id="deliver-date" name="date" required></div>
+        <div class="field"><label for="deliver-received">Amount received now (₹)</label><input type="number" id="deliver-received" name="amountReceived" min="0" step="0.01" inputmode="decimal"></div>
+        <div class="field"><label for="deliver-method">Payment method</label><select id="deliver-method" name="paymentMethod"></select></div>
+        <div class="field"><label>&nbsp;</label><div class="quick-row tight"><button type="button" class="chip" id="deliver-full">Paid balance</button><button type="button" class="chip" id="deliver-none">Pay later</button></div></div>
+      </div>
+      <p class="form-error" role="alert" hidden></p>
+    </div>
+    <footer class="dialog-foot"><button type="button" class="btn btn-ghost" data-close>Not yet</button><button type="submit" class="btn btn-primary"><svg><use href="#i-truck"/></svg>Deliver &amp; make bill</button></footer>
+  </form>
+</dialog>
+
+<dialog id="dlg-cancel-order" class="dialog" aria-labelledby="dlg-cancel-order-title">
+  <form id="form-cancel-order" method="dialog" novalidate>
+    <header class="dialog-head"><h2 id="dlg-cancel-order-title">Cancel order</h2><button type="button" class="icon-btn" data-close aria-label="Close"><svg><use href="#i-x"/></svg></button></header>
+    <div class="dialog-body">
+      <input type="hidden" name="orderId"><input type="hidden" name="confirmReceived">
+      <p>Cancel <b id="cancel-order-id"></b>? It stays in the list marked <b>Cancelled</b>.</p>
+      <div class="field"><label for="cancel-order-reason">Reason</label><input id="cancel-order-reason" name="reason" maxlength="200" required placeholder="e.g. Customer called to cancel"></div>
+      <div id="cancel-order-adv-box" class="info-box" hidden>
+        <p><b id="cancel-order-adv"></b> advance was received. What happens to it?</p>
+        <label class="check"><input type="radio" name="receivedHandling" value="REFUND" checked> We gave it back (record a refund today)</label>
+        <div class="field" id="cancel-order-method-box"><label for="cancel-order-method">Refund method</label><select id="cancel-order-method" name="refundMethod"></select></div>
+        <label class="check"><input type="radio" name="receivedHandling" value="KEEP"> We keep it (stays in cash received)</label>
+      </div>
+      <p class="form-error" role="alert" hidden></p>
+    </div>
+    <footer class="dialog-foot"><button type="button" class="btn btn-ghost" data-close>Keep order</button><button type="submit" class="btn btn-danger">Cancel order</button></footer>
   </form>
 </dialog>
 
